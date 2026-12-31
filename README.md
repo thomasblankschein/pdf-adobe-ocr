@@ -207,7 +207,7 @@ Das Modell darf dabei **nichts raten**, denn der Text landet in einem durchsuchb
 | `X-OCR-LLM-Corrections` | Anzahl geänderter (oder verworfener) Textboxen |
 | `X-OCR-LLM-Failed` | Seiten, bei denen der Modellaufruf fehlgeschlagen ist |
 | `X-OCR-LLM-Transcribed` | Seiten, deren Textebene im Ausweichfall komplett neu transkribiert wurde (nur wenn > 0) |
-| `X-OCR-LLM-Skipped` | `max-pages`: das Dokument war länger als `LLM_MAX_PAGES`, es wurde nur per Adobe (und ggf. Metadaten) verarbeitet |
+| `X-OCR-LLM-Skipped` | `max-pages`: das Dokument war länger als `LLM_MAX_PAGES`, es wurde nur per Adobe (und ggf. Metadaten) verarbeitet; `encrypted`: die PDF ist verschlüsselt, die Textkorrektur entfiel |
 
 **Verhalten bei Fehlern und Grenzfällen**
 
@@ -215,6 +215,7 @@ Das Modell darf dabei **nichts raten**, denn der Text landet in einem durchsuchb
 - Seiten ohne Änderung behalten ihre ursprüngliche Adobe-Textebene unangetastet.
 - Seiten, auf denen Adobe **keine** Textboxen gefunden hat, aber sichtbaren Inhalt (leere Rückseiten werden erkannt und übersprungen), sowie Seiten mit **unbrauchbarer** Textebene übernimmt der [Ausweichfall](#ausweichfall-unbrauchbare-adobe-textebene).
 - Die Prüfung von Dateiformat und Seitenzahl (`LLM_MAX_PAGES`) erfolgt vor dem Adobe-Aufruf, damit bei ungeeigneten Dateien keine Kosten entstehen. Bei `lenient=true` wird ein zu langes Dokument nicht abgelehnt, sondern ohne LLM-Korrektur verarbeitet (Header `X-OCR-LLM-Skipped: max-pages`).
+- **Verschlüsselte PDFs** (z. B. Rechnungen mit Rechteschutz, die sich ohne Passwort öffnen lassen) kann der Service lesen, aber nicht ändern. Die LLM-Korrektur entfällt dann (Header `X-OCR-LLM-Skipped: encrypted`), ebenso Titel und Autor in den PDF-Eigenschaften. Dokumentdaten und Ablagepfad gibt es trotzdem.
 - Der Aufruf ist synchron; mit LLM dauert er deutlich länger (Client-Timeouts entsprechend setzen).
 
 **Kosten und Datenschutz:** Pro Seite entsteht mindestens ein Modellaufruf (bei mehr als `LLM_MAX_BOXES_PER_CALL` Boxen mehrere; bei vielen Korrekturen bis zu `LLM_MAX_PASSES` Durchgänge), abgerechnet vom jeweiligen Anbieter. Die **Seitenbilder** werden zusätzlich an Anthropic bzw. OpenAI übertragen – bei vertraulichen Unterlagen bedenken. Bei Anthropic nutzt die Korrektur (nicht Metadaten/Transkription) Prompt-Caching für das Seitenbild: Wiederholt sich ein Aufruf auf derselben Seite (weiterer Durchgang, weiteres Boxen-Paket), kostet das Bild dort nur noch ein Zehntel. Bei nur einem Durchgang zahlt die Seite dafür einmalig einen Aufschlag von einem Viertel auf das Bild – siehe `LOG_LEVEL=debug` (Log-Zeile `anthropic tokens`) für die tatsächliche Trefferquote.

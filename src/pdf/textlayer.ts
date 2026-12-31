@@ -352,6 +352,18 @@ function addLinesLayer(doc: PDFDocument, page: PDFPage, font: PDFFont, lines: Li
   page.node.addContentStream(doc.context.register(doc.context.flateStream(ops.join("\n"))));
 }
 
+/**
+ * Ist die PDF verschlüsselt (z. B. nur Rechteschutz, ohne Passwort beim Öffnen)? pdf.js kann solche Dateien lesen,
+ * pdf-lib aber nicht entschlüsseln und damit auch nicht ändern.
+ */
+export async function isEncryptedPdf(pdf: Uint8Array): Promise<boolean> {
+  try {
+    return (await PDFDocument.load(pdf, { ignoreEncryption: true, updateMetadata: false })).isEncrypted;
+  } catch {
+    return false; // nicht lesbar: der normale Weg meldet den Fehler
+  }
+}
+
 /** Ersetzt auf den angegebenen Seiten die Textebene; alle anderen Seiten bleiben unverändert. */
 export async function rewriteTextLayers(pdf: Uint8Array, edits: PageEdit[]): Promise<Uint8Array> {
   const doc = await PDFDocument.load(pdf, { updateMetadata: false });

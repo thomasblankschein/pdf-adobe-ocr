@@ -260,10 +260,13 @@ app.post("/api/ocr", requireApiKey, upload.single("file"), async (req, res, next
     let docMeta: DocumentMeta | undefined;
     if (refined.meta) {
       docMeta = buildDocumentMeta(refined.meta, scanDate);
-      try {
-        outPdf = await stampPdfMetadata(outPdf, docMeta);
-      } catch (err) {
-        logger.warn("pdf-eigenschaften nicht geschrieben", { reqId, err });
+      // Verschlüsselte PDFs lassen sich nicht ändern: Titel und Autor bleiben, wie sie sind
+      if (!refined.encrypted) {
+        try {
+          outPdf = await stampPdfMetadata(outPdf, docMeta);
+        } catch (err) {
+          logger.warn("pdf-eigenschaften nicht geschrieben", { reqId, err });
+        }
       }
     }
     logger.info("llm fertig", {
@@ -287,6 +290,7 @@ app.post("/api/ocr", requireApiKey, upload.single("file"), async (req, res, next
     }
     if (wantCorrect && refined.pagesTranscribed > 0) res.setHeader("X-OCR-LLM-Transcribed", String(refined.pagesTranscribed));
     if (skippedForLength) res.setHeader("X-OCR-LLM-Skipped", "max-pages");
+    else if (wantCorrect && refined.encrypted) res.setHeader("X-OCR-LLM-Skipped", "encrypted");
     if (docMeta) res.setHeader("X-OCR-Meta", Buffer.from(JSON.stringify(docMeta), "utf8").toString("base64"));
     res.end(Buffer.from(outPdf));
     logger.info("ocr ausgeliefert", { reqId, bytes: outPdf.length, ms: Date.now() - t0 });

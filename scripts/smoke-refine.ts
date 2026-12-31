@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createCanvas, loadImage } from "@napi-rs/canvas";
 import crypto from "node:crypto";
-import { PDFDict, PDFDocument, PDFName, StandardFonts } from "pdf-lib";
+import { PDFDict, PDFDocument, PDFHexString, PDFName, StandardFonts } from "pdf-lib";
 import type { Correction, LlmClient, PageImage, RawMeta, TextBox, TranscribedLine, Transcription } from "../src/llm/types";
 import { buildDocumentMeta, cleanName, slug, validDate } from "../src/meta";
 import { detectSkew } from "../src/pdf/deskew";
@@ -316,6 +316,51 @@ async function fallbackScenario() {
   assert.ok(r.pagesFailed >= 1);
 }
 
+function rc4(key: Uint8Array, data: Uint8Array): Uint8Array {
+  const s = Array.from({ length: 256 }, (_, i) => i);
+  for (let i = 0, j = 0; i < 256; i++) {
+    j = (j + s[i] + key[i % key.length]) & 255;
+    [s[i], s[j]] = [s[j], s[i]];
+  }
+  let a = 0;
+  let b = 0;
+  return data.map((byte) => {
+    a = (a + 1) & 255;
+    b = (b + s[a]) & 255;
+    [s[a], s[b]] = [s[b], s[a]];
+    return byte ^ s[(s[a] + s[b]) & 255];
+  });
+}
+
+/**
+ * Versieht eine PDF mit Rechteschutz und leerem Benutzerpasswort (Standard-Handler V4/R4). Die Inhalte laufen über den
+ * Filter "Identity", bleiben also im Klartext: Für den Test zählt nur, dass die Datei als verschlüsselt gilt.
+ */
+async function encryptPdf(pdf: Uint8Array): Promise<Uint8Array> {
+  const pad = Buffer.from("28BF4E5E4E758A4164004E56FFFA01082E2E00B6D0683E802F0CA9FE6453697A", "hex");
+  const md5 = (...parts: Uint8Array[]) => crypto.createHash("md5").update(Buffer.concat(parts)).digest();
+  const id = Buffer.alloc(16, 7);
+  const owner = Buffer.alloc(32, 9);
+  const permissions = Buffer.alloc(4);
+  permissions.writeInt32LE(-36);
+  let key = md5(pad, owner, permissions, id);
+  for (let i = 0; i < 50; i++) key = md5(key);
+  let user: Uint8Array = md5(pad, id);
+  for (let i = 0; i < 20; i++) user = rc4(key.map((k) => k ^ i), user);
+
+  const doc = await PDFDocument.load(pdf, { updateMetadata: false });
+  const hex = (b: Uint8Array) => PDFHexString.of(Buffer.from(b).toString("hex"));
+  doc.context.trailerInfo.ID = doc.context.obj([hex(id), hex(id)]);
+  doc.context.trailerInfo.Encrypt = doc.context.register(
+    doc.context.obj({
+      Filter: "Standard", V: 4, R: 4, Length: 128, P: -36,
+      O: hex(owner), U: hex(Buffer.concat([user, Buffer.alloc(16)])),
+      CF: {}, StmF: "Identity", StrF: "Identity",
+    })
+  );
+  return doc.save({ useObjectStreams: false });
+}
+
 async function main() {
   const input = await buildAdobeLikePdf();
   const result = await refinePdf(input, {
@@ -386,6 +431,20 @@ async function main() {
   assert.equal(r4.pagesFailed, 2);
   assert.ok(r4.pdf === input);
   assert.ok(r4.meta, "Metadaten trotz Korrekturfehler");
+
+  // Verschlüsselte PDF (nur Rechteschutz): keine Korrektur, aber Metadaten; die Datei bleibt byte-identisch
+  {
+    const locked = await encryptPdf(input);
+    await assert.rejects(PDFDocument.load(locked), /encrypted/, "Testdatei gilt für pdf-lib als verschlüsselt");
+    calls = 0;
+    const r = await refinePdf(locked, { client: stub, correct: true, transcribe: true, lenient: true, meta: { ownNames: ["Thomas Blankschein"] }, maxImagePx: 1200, concurrency: 2, maxBoxesPerCall: 800 });
+    assert.equal(r.encrypted, true);
+    assert.equal(calls, 0, "kein (kostenpflichtiger) Korrekturaufruf, dessen Ergebnis nicht geschrieben werden kann");
+    assert.equal(r.meta?.correspondent, "Müller GmbH", "Dokumentdaten bleiben erhalten");
+    assert.equal(r.pagesFailed, 0);
+    assert.ok(r.pdf === locked, "PDF unverändert");
+    assert.equal(result.encrypted, undefined, "normale PDF gilt nicht als verschlüsselt");
+  }
 
   // Breite: nimmt eine Box den Text geleerter Nachbarn auf, erhält sie deren Gesamtbreite
   {

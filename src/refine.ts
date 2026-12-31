@@ -3,7 +3,7 @@ import type { LlmClient, RawMeta, TranscribedLine } from "./llm/types";
 type Legibility = "good" | "partial" | "poor";
 import { extractPage, MIN_VISIBLE_CHARS, openPdf, type PageItem } from "./pdf/pages";
 import { enhanceForReading, isJunkLayer, pageHasInk } from "./pdf/quality";
-import { buildEntries, rewriteTextLayers, type PageEdit } from "./pdf/textlayer";
+import { buildEntries, isEncryptedPdf, rewriteTextLayers, type PageEdit } from "./pdf/textlayer";
 
 /** Ab so vielen Änderungen in einem Durchgang lohnt sich ein weiterer */
 const MIN_CHANGES_FOR_NEXT_PASS = 5;
@@ -47,6 +47,8 @@ export interface RefineResult {
   /** Nur bei angefordertem meta und erfolgreichem Aufruf */
   meta?: RawMeta;
   metaError?: string;
+  /** Verschlüsselte PDF: nicht änderbar, deshalb ohne Korrektur und Transkription (Metadaten gibt es trotzdem) */
+  encrypted?: boolean;
 }
 
 /** Fließtext einer Seite in Lesereihenfolge; Zeilenumbruch, wenn sich die Grundlinie merklich ändert. */
@@ -69,9 +71,14 @@ function pageText(items: PageItem[], texts: Map<number, string>): string {
  * Verbessert die Textebene eines von Adobe erzeugten OCR-PDFs mit einem Vision-LLM und liest auf Wunsch
  * Dokumentdaten von der ersten Seite. Positionen bleiben die von Adobe; das Modell liefert nur Korrekturen
  * für die einzelnen Textboxen. Wirft (außer im lenient-Modus) nur, wenn *alle* Korrekturaufrufe fehlschlagen
- * (z. B. falscher API-Key oder unbekanntes Modell).
+ * (z. B. falscher API-Key oder unbekanntes Modell). Verschlüsselte PDFs bleiben unverändert, es werden nur die
+ * Dokumentdaten gelesen.
  */
-export async function refinePdf(input: Uint8Array, opts: RefineOptions): Promise<RefineResult> {
+export async function refinePdf(input: Uint8Array, options: RefineOptions): Promise<RefineResult> {
+  // Vorab prüfen: Das Schreiben der Textebene würde am Ende scheitern und die Dokumentdaten mitreißen
+  const encrypted = await isEncryptedPdf(input);
+  const opts = encrypted ? { ...options, correct: false } : options;
+  if (encrypted && options.correct) logger.warn("llm-korrektur übersprungen: pdf ist verschlüsselt", { reqId: opts.reqId });
   const { pdf: doc, close } = await openPdf(input);
   const total = doc.numPages;
   // Ohne Korrektur werden nur die Metadaten von Seite 1 gebraucht: die übrigen Seiten nicht rendern
@@ -228,5 +235,5 @@ export async function refinePdf(input: Uint8Array, opts: RefineOptions): Promise
   if (!opts.lenient && attempted > 0 && failed === attempted) throw new Error(errors[0]);
 
   const pdf = edits.length > 0 ? await rewriteTextLayers(input, edits.sort((a, b) => a.pageIndex - b.pageIndex)) : input;
-  return { pdf, pages: total, pagesRefined: edits.length, pagesFailed: failed, corrections, pagesTranscribed: transcribed, errors, meta, metaError };
+  return { pdf, pages: total, pagesRefined: edits.length, pagesFailed: failed, corrections, pagesTranscribed: transcribed, errors, meta, metaError, encrypted: encrypted || undefined };
 }
